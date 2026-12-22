@@ -4,7 +4,6 @@
 build
 dist
 tests/test.py
-fasttld.egg-info/
+*.egg-info/
 __pycache__/
-.mypy_cache/
-.eggs/
+.pytest_cache/

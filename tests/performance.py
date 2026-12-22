@@ -1,6 +1,3 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-
 """
 Performance comparison with similar modules
 @author: Jophy and Wu Tingfeng
@@ -8,49 +5,31 @@ Performance comparison with similar modules
 
 Copyright (c) 2022 Wu Tingfeng
 Copyright (c) 2017-2018 Jophy
-"""
 
-import sys
-import time
+Usage: pip install tldextract tld && python tests/performance.py
+"""
+import timeit
 
 import tldextract
 from fasttld import FastTLDExtract
 from tld import get_tld
 
-cases = [
-         'jophy.com',
-         'www.baidu.com.cn',
-         'jo.noexist',
-         'https://maps.google.com.ua/a/long/path?query=42',
-         '1.1.1.1', 'https://192.168.1.1'
-        ]
+cases = ['jophy.com', 'www.baidu.com.cn', 'jo.noexist']
+number = 1000000
 
-if sys.version_info.major == 2:
-    range = xrange  # type: ignore
+# Every module works with its bundled list, including the private domains.
+fasttld_extract = FastTLDExtract().extract
+tldextract_extract = tldextract.TLDExtract(suffix_list_urls=(), include_psl_private_domains=True)
 
-num_iterations = 10000000
+test_cases = [
+    ('fasttld', fasttld_extract, {}),
+    ('tldextract', tldextract_extract, {}),
+    ('tld', get_tld, {'fix_protocol': True, 'fail_silently': True, 'as_object': True}),
+]
 
-t = FastTLDExtract(exclude_private_suffix=True)
-
-test_cases = [('fasttld_with_subdomains',
-              t.extract,
-              {'subdomain': True}),
-              ('tldextract',
-               tldextract.extract,
-              {}),
-              ('tld',
-              get_tld,
-              {'fix_protocol': True, 'fail_silently': True}),
-              ('fasttld_without_subdomains',
-               t.extract,
-              {'subdomain': False})
-              ]
-
-for test_case in test_cases:
-    module, extractor, kwargs = test_case
-    for url in cases:
-        t1 = time.perf_counter()
-        for i in range(1, num_iterations):
-            extractor(url, **kwargs)  # type: ignore
-        print("%s on '%s' : %.2fs" % (module, url, time.perf_counter() - t1))
-    print("")
+if __name__ == '__main__':
+    for module, extractor, kwargs in test_cases:
+        for case in cases:
+            seconds = min(timeit.repeat('extractor(case, **kwargs)', globals=globals(), number=number, repeat=5))
+            print("%s on '%s' : %.2fs" % (module, case, seconds))
+        print("")
