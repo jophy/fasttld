@@ -266,6 +266,143 @@ class FastTLDExtractCase(unittest.TestCase):
         self.assertEqual(all_suffix.extract("this is a text without a domain"), ("", "", "", "", "", "", "", ""))
         self.assertEqual(all_suffix.extract("Null byte\x00string"), ("", "", "", "", "", "", "", ""))
 
+    def test_userinfo(self):
+        self.assertEqual(
+            all_suffix.extract("user@example.com"),
+            ("", "user", "", "example", "com", "", "", "example.com"),
+        )
+        self.assertEqual(
+            all_suffix.extract("https://user:pw@www.example.co.uk:8080/a/b"),
+            ("https://", "user:pw", "www", "example", "co.uk", "8080", "a/b", "example.co.uk"),
+        )
+        # "@" after the host is not a userinfo delimiter
+        self.assertEqual(
+            all_suffix.extract("https://example.com/a@b"),
+            ("https://", "", "", "example", "com", "", "a@b", "example.com"),
+        )
+        self.assertEqual(
+            all_suffix.extract("example.com:80/a@b"),
+            ("", "", "", "example", "com", "80", "a@b", "example.com"),
+        )
+        self.assertEqual(
+            all_suffix.extract("example.com?mail=a@b.org"),
+            ("", "", "", "example", "com", "", "", "example.com"),
+        )
+        self.assertEqual(
+            all_suffix.extract("example.com#a@b.org"),
+            ("", "", "", "example", "com", "", "", "example.com"),
+        )
+        # the last "@" of the authority is the delimiter
+        self.assertEqual(
+            all_suffix.extract("https://user:p@ss@example.com/a@b"),
+            ("https://", "user:p@ss", "", "example", "com", "", "a@b", "example.com"),
+        )
+
+    def test_ip(self):
+        self.assertEqual(
+            all_suffix.extract("1.1.1.1"), ("", "", "", "1.1.1.1", "", "", "", "1.1.1.1")
+        )
+        self.assertEqual(
+            all_suffix.extract("255.255.255.255."),
+            ("", "", "", "255.255.255.255", "", "", "", "255.255.255.255"),
+        )
+        # scheme, userinfo, port and path of an IP address are kept
+        self.assertEqual(
+            all_suffix.extract("https://192.168.1.1"),
+            ("https://", "", "", "192.168.1.1", "", "", "", "192.168.1.1"),
+        )
+        self.assertEqual(
+            all_suffix.extract("ftp://user@192.168.1.1:8080/a/b?c=1", subdomain=False),
+            ("ftp://", "user", "", "192.168.1.1", "", "8080", "a/b?c=1", "192.168.1.1"),
+        )
+        # only strict dotted-decimal IPv4 addresses are IP addresses
+        for not_ip in [
+            "1",
+            "0",
+            "12345",
+            "1.2.3",
+            "127.1",
+            "256.1.1.1",
+            "01.1.1.1",
+            "1.2.3.4.5",
+            "0x7f.0.0.1",
+            "0x7f000001",
+            "1.2.3.4 garbage",
+        ]:
+            self.assertEqual(all_suffix.extract(not_ip), ("", "", "", "", "", "", "", ""))
+        # an IP address followed by a suffix is a domain name
+        self.assertEqual(
+            no_private_suffix.extract("192.168.1.1.no-ip.co.uk"),
+            ("", "", "192.168.1.1", "no-ip", "co.uk", "", "", "no-ip.co.uk"),
+        )
+        self.assertEqual(
+            all_suffix.extract("4.3.2.1.in-addr.arpa"),
+            ("", "", "4.3.2", "1", "in-addr.arpa", "", "", "1.in-addr.arpa"),
+        )
+
+    def test_case_insensitive(self):
+        expected = ("", "", "www", "google", "com", "", "", "google.com")
+        for url in ["www.google.com", "WWW.GOOGLE.COM", "wWw.GoOgLe.cOm", "Www.Google.Com."]:
+            self.assertEqual(all_suffix.extract(url), expected)
+            self.assertEqual(no_private_suffix.extract(url), expected)
+        self.assertEqual(
+            all_suffix.extract("WWW.MyOwnBlog.BLOGSPOT.CA"),
+            ("", "", "www", "myownblog", "blogspot.ca", "", "", "myownblog.blogspot.ca"),
+        )
+        self.assertEqual(
+            all_suffix.extract("News.WWW.CK"), ("", "", "news", "www", "ck", "", "", "www.ck")
+        )
+        # only the host is lowered
+        self.assertEqual(
+            all_suffix.extract("HTTPS://User:PW@WWW.Example.CO.UK:8080/Path?Q=A"),
+            ("HTTPS://", "User:PW", "www", "example", "co.uk", "8080", "Path?Q=A",
+             "example.co.uk"),
+        )
+        self.assertEqual(
+            all_suffix.extract("WWW.Google.COM", subdomain=False),
+            ("", "", "", "google", "com", "", "", "google.com"),
+        )
+
+    def test_dirty_input(self):
+        empty = ("", "", "", "", "", "", "", "")
+        todo = [
+            ("www.google.com.", ("", "", "www", "google", "com", "", "", "google.com")),
+            (" \t\ufeffwww.google.com \r\n", ("", "", "www", "google", "com", "", "", "google.com")),
+            ("_dmarc.example.com", ("", "", "_dmarc", "example", "com", "", "", "example.com")),
+            ("_sip._tcp.example.co.uk",
+             ("", "", "_sip._tcp", "example", "co.uk", "", "", "example.co.uk")),
+            ("*.example.com", ("", "", "*", "example", "com", "", "", "example.com")),
+            ("a..b.com", ("", "", "a.", "b", "com", "", "", "b.com")),
+            ("exa mple.com", ("", "", "", "exa mple", "com", "", "", "exa mple.com")),
+            ("exam\x00ple.com", ("", "", "", "exam\x00ple", "com", "", "", "exam\x00ple.com")),
+            ("example.com:notaport", ("", "", "", "example", "com", "", "", "example.com")),
+            ("example.com:" + "9" * 5000, ("", "", "", "example", "com", "", "", "example.com")),
+            ("", empty),
+            (" ", empty),
+            (".", empty),
+            ("...", empty),
+            ("localhost", empty),
+            ("wpad", empty),
+            ("\x00", empty),
+            ("\udcff", empty),
+            ("::1", empty),
+            ("[2001:db8::1]:53", empty),
+            ("A" * 100000, empty),
+        ]
+        for t, a in todo:
+            self.assertEqual(all_suffix.extract(t), a)
+
+        long_label = "x" * 300
+        self.assertEqual(
+            all_suffix.extract("www." + long_label + ".com"),
+            ("", "", "www", long_label, "com", "", "", long_label + ".com"),
+        )
+        many_labels = ".".join(["a"] * 2000)
+        self.assertEqual(
+            all_suffix.extract(many_labels + ".example.com"),
+            ("", "", many_labels, "example", "com", "", "", "example.com"),
+        )
+
     def test_nested_dict(self):
         d = {}
         all_suffix.nested_dict(d, keys=["ac"])

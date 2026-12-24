@@ -24,6 +24,15 @@ IP_RE = re.compile(
 # Characters valid in scheme names
 SCHEME_RE = re.compile(r"^[A-Za-z0-9+-.]+://")
 
+# Pre-bound helpers for the hot path of FastTLDExtract.extract()
+_SCHEME_FULLMATCH = re.compile(r"[A-Za-z0-9+-.]+\Z").match
+_COMMON_SCHEMES = frozenset(["http", "https", "ftp"])
+_PATH_START_SEARCH = re.compile(r"[/?#]").search
+_HOST_END_SEARCH = re.compile(r"[:/?&#]").search
+_IP_MATCH = IP_RE.match
+_DIGITS = frozenset("0123456789")
+_new = tuple.__new__
+
 TLDResult = namedtuple(
     "TLDResult",
     [
@@ -125,132 +134,149 @@ class FastTLDExtract(object):
 
         >>> FastTLDExtract.extract('127.0.0.1', subdomain=True)
         >>> TLDResult(scheme='', userinfo='', subdomain='', domain='127.0.0.1', suffix='', port='', path='', domain_name='127.0.0.1')
+
+        The host is matched case-insensitively: subdomain, domain, suffix and domain_name are
+        returned in lower case, the other fields as they were given. Only an IPv4 address in
+        strict dotted-decimal notation is taken for an IP address.
         """
-        ret_scheme = ret_userinfo = ret_subdomain = ret_domain = ""
-        ret_suffix = ret_port = ret_path = ret_domain_name = ""
+        ret_scheme = ret_userinfo = ret_port = ret_path = ""
         if format:
             raw_url = self.format(raw_url)
 
-        # Borrowed from tldextract library (https://github.com/john-kurkowski/tldextract)
-        # Use regex to strip raw_url of scheme subcomponent and anything after host subcomponent
         # Reference: https://en.wikipedia.org/wiki/Uniform_Resource_Identifier#Syntax
+        netloc = raw_url.strip(". \n\t\r\uFEFF")  # \u200b\u200c\u200d
 
-        netloc_with_scheme = raw_url.strip(". \n\t\r\uFEFF")  # \u200b\u200c\u200d
-        netloc = SCHEME_RE.sub("", netloc_with_scheme)
+        # Extract URL scheme
+        idx = netloc.find("://")
+        if idx > 0:
+            scheme = netloc[:idx]
+            if scheme in _COMMON_SCHEMES or _SCHEME_FULLMATCH(scheme) is not None:
+                ret_scheme = netloc[:idx + 3]
+                netloc = netloc[idx + 3:]
 
-        ret_scheme = netloc_with_scheme[:len(netloc_with_scheme)-len(netloc)]
+        # Extract URL userinfo. Only the authority (everything before the first
+        # "/", "?" or "#") may hold it, and its last "@" is the delimiter.
+        if "@" in netloc:
+            idx = netloc.rfind("@")
+            ret_userinfo = netloc[:idx]
+            if "/" in ret_userinfo or "?" in ret_userinfo or "#" in ret_userinfo:
+                # that "@" is past the authority, look for one inside it
+                idx = netloc.rfind("@", 0, _PATH_START_SEARCH(netloc).start())
+                ret_userinfo = netloc[:idx] if idx != -1 else ""
+            if idx != -1:
+                netloc = netloc[idx + 1:]
 
-        after_host = ""
-
-        # Extract URL userinfo
-        try:
-            at_idx = netloc.index("@")
-        except ValueError:
-            pass
-        else:
-            ret_userinfo = netloc[:at_idx]
-            netloc = netloc[at_idx+1:]
-
-        # Separate URL host from subcomponents thereafter
-        try:
-            host_end_index = next(i for i, c in enumerate(netloc) if c in {':', '/', '?', '&', '#'})
-        except StopIteration:
-            pass
-        else:
-            after_host = netloc[host_end_index:]
-            netloc = netloc[:host_end_index]
-
-        # extract port and "Path" if any
-        if len(after_host):
-            try:
-                path_start_index = after_host.index("/")
-            except ValueError:
-                path_start_index = -1
+        # Separate URL host from subcomponents thereafter, then extract port and path if any
+        match = _HOST_END_SEARCH(netloc)
+        if match is not None:
+            idx = match.start()
+            after_host = netloc[idx:]
+            netloc = netloc[:idx]
+            path_start_index = after_host.find("/")
             invalid_port = False
-            if after_host[0] == ':':
+            if after_host[0] == ":":
                 if path_start_index == -1:
                     maybe_port = after_host[1:]
                 else:
                     maybe_port = after_host[1:path_start_index]
-                if not(check_numeric(maybe_port) and 0 <= int(maybe_port) <= 65535):
+                try:
+                    invalid_port = not 0 <= int(maybe_port) <= 65535
+                except ValueError:
                     invalid_port = True
-                else:
+                if not invalid_port:
                     ret_port = maybe_port
-            if not invalid_port and path_start_index != -1 and path_start_index != len(after_host):
-                ret_path = after_host[path_start_index+1:]
+            if not invalid_port and path_start_index != -1:
+                ret_path = after_host[path_start_index + 1:]
 
-        # Determine if raw_url is an IP address
-        if len(netloc) != 0 and looks_like_ip(netloc):
-            return TLDResult(
-                "",
-                "",
-                "",
-                netloc,
-                "",
-                "",
-                "",
-                netloc
+        # Hostnames are case-insensitive, and the Public Suffix List is lower case.
+        netloc = netloc.lower()
+
+        # Determine if the host is an IPv4 address in strict dotted-decimal notation
+        if (
+            netloc
+            and netloc[-1] in _DIGITS
+            and netloc[0] in _DIGITS
+            and _IP_MATCH(netloc) is not None
+        ):
+            return _new(
+                TLDResult,
+                (ret_scheme, ret_userinfo, "", netloc, "", ret_port, ret_path, netloc),
             )
 
+        # Walk the trie from the rightmost label, counting the labels of the suffix.
         labels = netloc.split(".")
-        labels.reverse()
-
+        len_labels = len(labels)
+        len_suffix = 0
         node = self.trie  # define the root node
-        suffix = []
-        for label in labels:
+        idx = len_labels - 1
+        while idx >= 0:
             if node is True:  # or alternatively if type(node) is not dict:
                 # This node is an end node.
-                ret_domain = label
                 break
+
+            label = labels[idx]
 
             # This node has sub-nodes and maybe an end-node.
             # eg. cn -> (cn, gov.cn)
             if "_END" in node:
                 # check if there is a sub node
                 # eg. gov.cn
-                if label in node:
-                    suffix.append(label)
-                    node = node[label]
+                sub_node = node.get(label)
+                if sub_node is not None:
+                    len_suffix += 1
+                    node = sub_node
+                    idx -= 1
                     continue
 
             if "*" in node:
                 # check if there is a sub node
                 # eg. www.ck
-                if ("!%s" % label) in node:
-                    ret_domain = label
-                else:
-                    suffix.append(label)
+                if ("!" + label) not in node:
+                    len_suffix += 1
                 break
 
             # check a TLD in PSL
-            if label in node:
-                suffix.append(label)
-                node = node[label]
-            else:
+            sub_node = node.get(label)
+            if sub_node is None:
                 break
+            len_suffix += 1
+            node = sub_node
+            idx -= 1
 
-        suffix.reverse()
-        len_suffix = len(suffix)
-        len_labels = len(labels)
-        ret_suffix = ".".join(suffix)
+        if len_suffix == 0:
+            return _new(
+                TLDResult, (ret_scheme, ret_userinfo, "", "", "", ret_port, ret_path, "")
+            )
 
-        if 0 < len_suffix < len_labels:
-            ret_domain = labels[len_suffix]
-            if subdomain:
-                if len_suffix + 1 < len_labels:
-                    ret_subdomain = netloc[: -(len(ret_domain) + len(ret_suffix) + 2)]
-        if ret_domain and ret_suffix:
-            ret_domain_name = "%s.%s" % (ret_domain, ret_suffix)
+        if len_suffix == 1:
+            ret_suffix = labels[-1]
+        else:
+            ret_suffix = ".".join(labels[len_labels - len_suffix:])
 
-        return TLDResult(
-            ret_scheme,
-            ret_userinfo,
-            ret_subdomain,
-            ret_domain,
-            ret_suffix,
-            ret_port,
-            ret_path,
-            ret_domain_name,
+        if len_suffix == len_labels:
+            # The host is a suffix on its own.
+            return _new(
+                TLDResult,
+                (ret_scheme, ret_userinfo, "", "", ret_suffix, ret_port, ret_path, ""),
+            )
+
+        ret_domain = labels[len_labels - len_suffix - 1]
+        ret_subdomain = ""
+        if subdomain and len_suffix + 1 < len_labels:
+            ret_subdomain = netloc[: -(len(ret_domain) + len(ret_suffix) + 2)]
+
+        return _new(
+            TLDResult,
+            (
+                ret_scheme,
+                ret_userinfo,
+                ret_subdomain,
+                ret_domain,
+                ret_suffix,
+                ret_port,
+                ret_path,
+                ret_domain + "." + ret_suffix if ret_domain else "",
+            ),
         )
 
     def format(self, raw_url):
