@@ -1,3 +1,59 @@
-user-define.com
-user-define.net
-user-define.org
+// A small public suffix list for the tests. The bundled list changes with every update.
+// Same format as https://publicsuffix.org/list/public_suffix_list.dat
+
+// ===BEGIN ICANN DOMAINS===
+
+ac
+com.ac
+at
+biz
+ca
+*.ck
+!www.ck
+// an exception wins, whatever is below it
+below.www.ck
+cn
+com.cn
+公司.cn
+com
+// a suffix may come before its parent
+com.fm
+fm
+io
+ir
+ایران.ir
+jp
+ac.jp
+kyoto.jp
+ide.kyoto.jp
+*.kobe.jp
+!city.kobe.jp
+*.mm
+net
+uk
+co.uk
+us
+ak.us
+k12.ak.us
+中国
+新加坡
+
+// ===END ICANN DOMAINS===
+// ===BEGIN PRIVATE DOMAINS===
+
+*.futurecms.at
+*.ex.futurecms.at
+blogspot.ca
+appspot.com
+*.r.appspot.com
+blogspot.com
+uk.com
+*.0emm.com
+github.io
+a.prod.fastly.net
+global.prod.fastly.net
+map.fastly.net
+blogspot.co.uk
+no-ip.co.uk
+
+// ===END PRIVATE DOMAINS===

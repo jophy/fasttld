@@ -1,6 +1,3 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-
 """
 @author: Jophy and Wu Tingfeng
 @file: __init__.py

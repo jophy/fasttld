@@ -1,3 +1,1 @@
-include fasttld/public_suffix_list.dat
-recursive-include tests *.py
-include LICENSE
+prune tests
