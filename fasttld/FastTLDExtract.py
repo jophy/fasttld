@@ -6,6 +6,7 @@ Copyright (c) 2022 Wu Tingfeng
 Copyright (c) 2017-2018 Jophy
 """
 import collections
+import re
 
 import idna
 
@@ -17,6 +18,17 @@ TLDResult = collections.namedtuple("TLDResult", ["subdomain", "domain", "suffix"
 # It contains a dot, so no label of a domain name can be equal to it.
 _END = "."
 _named = tuple.__new__  # _named(TLDResult, result) is faster than TLDResult(*result)
+_DOTS = re.compile("[.\u3002\uff0e\uff61]")  # the dots which idna.encode() separates labels at
+
+
+def _encode_label(label):
+    """Convert a label to punycode. A label which is not valid in a domain name is kept as it is."""
+    if label.isascii():
+        return label
+    try:
+        return idna.encode(label).decode("ascii")
+    except UnicodeError:
+        return label
 
 
 def _insert(trie, suffix):
@@ -138,6 +150,7 @@ class FastTLDExtract:
         """
         Now we provide simple rules to format strings.
         eg. strip whitespace, lower case, punycode transform
+        It never fails on a string: the labels which cannot be transformed are kept as they are.
         :param domain:
         :return: domain
         """
@@ -145,4 +158,8 @@ class FastTLDExtract:
         if domain.isascii():
             return domain
         # Punycode costs too much time! Make sure you really need it.
-        return idna.encode(domain).decode("ascii")
+        try:
+            return idna.encode(domain).decode("ascii")
+        except UnicodeError:
+            # Dirty data. Eg, _dmarc.食狮.中国 or an empty label: transform what can be.
+            return ".".join([_encode_label(label) for label in _DOTS.split(domain)])
