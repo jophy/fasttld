@@ -1,4 +1,5 @@
 import os
+import random
 import re
 import tempfile
 import time
@@ -246,6 +247,44 @@ class FastTLDExtractCase(unittest.TestCase):
         self.assertEqual(
             all_suffix.extract("_dmarc.Example.com", format=True), ("_dmarc", "example", "com", "example.com")
         )
+
+    def test_format_dirty(self):
+        # idna.encode() refuses these domain names: their valid labels are transformed all the same
+        cases = [
+            ("_dmarc.食狮.中国", "_dmarc.xn--85x722f.xn--fiqs8s"),
+            ("exa mple.中国", "exa mple.xn--fiqs8s"),
+            ("a..食狮.中国", "a..xn--85x722f.xn--fiqs8s"),
+            (".食狮.中国", ".xn--85x722f.xn--fiqs8s"),
+            ("-.中国", "-.xn--fiqs8s"),
+            ("x" * 70 + ".食狮.中国", "x" * 70 + ".xn--85x722f.xn--fiqs8s"),
+            ("a." * 130 + "食狮.中国", "a." * 130 + "xn--85x722f.xn--fiqs8s"),
+            ("_DMARC.食狮。中国", "_dmarc.xn--85x722f.xn--fiqs8s"),
+            ("\udcff.com", "\udcff.com"),
+            ("食\x00狮.中国", "食\x00狮.xn--fiqs8s"),
+        ]
+        for domain, expected in cases:
+            self.assertEqual(all_suffix.format(domain), expected, domain)
+        self.assertEqual(
+            all_suffix.extract(" _DMARC.食狮.公司.CN. ", format=True),
+            ("_dmarc", "xn--85x722f", "xn--55qx5d.cn", "xn--85x722f.xn--55qx5d.cn"),
+        )
+        self.assertEqual(
+            all_suffix.extract("www.exa mple.中国", format=True, namedtuple=True),
+            TLDResult("www", "exa mple", "xn--fiqs8s", "exa mple.xn--fiqs8s"),
+        )
+        self.assertEqual(all_suffix.extract("\udcff.noexists", format=True), ("", "", "", ""))
+
+    def test_format_never_fails(self):
+        alphabet = list("abXY01.-_*@:/ \t\n\x00") + [
+            "\udc80", "é", "食狮", "中国", "。", "．", "\ufeff", "\u200d", "İ", "ß", "א", "ا", "١", "·", "com", "xn--",
+        ]
+        generator = random.Random(0)
+        for _ in range(20000):
+            domain = "".join(generator.choices(alphabet, k=generator.randint(0, 12)))
+            try:
+                all_suffix.extract(domain, format=True)
+            except Exception as e:
+                self.fail("%r: %r" % (domain, e))
 
     def test_public_suffix_list_file(self):
         with tempfile.NamedTemporaryFile("w", encoding="utf-8-sig", suffix=".dat", delete=False) as fd:

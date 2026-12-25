@@ -81,6 +81,13 @@ If your domain names are not that clean, set `format=True`. It strips the whites
 ('www', 'xn--85x722f', 'xn--fiqs8s', 'xn--85x722f.xn--fiqs8s')
 ```
 
+`format=True` does not fail on dirty data. A label which is not valid in a domain name, and cannot be converted to punycode, is kept as it is.
+
+```python
+>>> t.extract("_dmarc.食狮.中国", format=True)
+('_dmarc', 'xn--85x722f', 'xn--fiqs8s', 'xn--85x722f.xn--fiqs8s')
+```
+
 If you have URLs, parse them first.
 
 ```python
